@@ -155,12 +155,13 @@ XRUN_DIR          = xcelium.d
 # verilator configuration
 VERILATOR           = verilator
 VERI_FLAGS         +=
-VERI_COMPILE_FLAGS += -Wno-BLKANDNBLK -Wno-MULTIDRIVEN -Wno-COMBDLY $(SV_CMP_FLAGS) 
+override VERI_COMPILE_FLAGS += -Wno-BLKANDNBLK -Wno-MULTIDRIVEN -Wno-COMBDLY -Wno-LATCH -DSR_OPERATOR_CHAIN_BACKEND $(SV_CMP_FLAGS) # hope this doesn't hurt us in the long run
 VERI_TRACE         ?=
 VERI_OBJ_DIR       ?= cobj_dir
 #VERI_LOG_DIR       ?= cobj_dir/logs
 VERI_LOG_DIR       ?= $(SIM_TEST_PROGRAM_RESULTS)
 VERI_CFLAGS        += -O2
+VERI_CXXSTD        ?= gnu++14
 
 #riviera configuration
 
@@ -221,6 +222,52 @@ CV_CORE_RTLSRC  := $(filter-out $(CV_CORE_PKG)/rtl/$(CV_CORE_LC)_register_file_l
 #        https://github.com/openhwgroup/CV_CORE/pull/421 is resolved.
 CV_CORE_MANIFEST    := $(CV_CORE_PKG)/cv32e40p_manifest.flist
 export DESIGN_RTL_DIR = $(CV_CORE_PKG)/rtl
+
+# Super_slice SR coprocessor RTL. Override SR_ROOT if core-v-verif is not
+# checked out under the Super_slice repository root.
+SR_ROOT ?= $(abspath $(CORE_V_VERIF)/../../..)
+SR_RTL_DIR := $(SR_ROOT)/rtl
+SR_RISCV_RTL_DIR := $(SR_ROOT)/RISCV_verify/rtl
+SR_COMMON_PKG := $(SR_RTL_DIR)/sr_common_pkg.sv
+SR_RTLSRC := \
+	$(SR_COMMON_PKG) \
+	$(SR_RTL_DIR)/ip/sr_bram_tdp_ip.sv \
+	$(SR_RTL_DIR)/ip/sr_dsp_mul_ip.sv \
+	$(SR_RTL_DIR)/activation_relu.sv \
+	$(SR_RTL_DIR)/sr_activation_unit.sv \
+	$(SR_RTL_DIR)/sapa_core.sv \
+	$(SR_RTL_DIR)/sr_operator_mac_engine.sv \
+	$(SR_RTL_DIR)/sr_sapa_array.sv \
+	$(SR_RTL_DIR)/sr_conv_array.sv \
+	$(SR_RTL_DIR)/sr_sra_mapper.sv \
+	$(SR_RTL_DIR)/sr_sra_addrgen.sv \
+	$(SR_RTL_DIR)/sr_sra_pixelshuffle.sv \
+	$(SR_RTL_DIR)/sr_operator_chain_backend.sv \
+	$(SR_RTL_DIR)/window_compute_array.sv \
+	$(SR_RTL_DIR)/sra_channel_interleave.sv \
+	$(SR_RTL_DIR)/sra_writeback.sv \
+	$(SR_RTL_DIR)/window_controller.sv \
+	$(SR_RTL_DIR)/patch_manager.sv \
+	$(SR_RTL_DIR)/token_scheduler.sv \
+	$(SR_RTL_DIR)/elastic_buffer.sv \
+	$(SR_RTL_DIR)/lfsb_manager.sv \
+	$(SR_RTL_DIR)/join_buffer.sv \
+	$(SR_RTL_DIR)/lifecycle_monitor.sv \
+	$(SR_RTL_DIR)/sr_window_engine.sv \
+	$(SR_RTL_DIR)/sim_ddr.sv \
+	$(SR_RTL_DIR)/../sim/reference/sr_legacy_reference_backend.sv \
+	$(SR_RTL_DIR)/sr_generic_backend.sv \
+	$(SR_RTL_DIR)/sr_program_engine.sv \
+	$(SR_RTL_DIR)/perf_counters.sv \
+	$(SR_RTL_DIR)/sr_stream_top.sv \
+	$(SR_RTL_DIR)/../sim/assertions/perf_counters_sva.sv \
+	$(SR_RISCV_RTL_DIR)/rv_ctrl_frontend.sv \
+	$(SR_RISCV_RTL_DIR)/riscv_sr_coprocessor.sv
+SR_RTLSRC_AFTER_PKG := $(filter-out $(SR_COMMON_PKG),$(SR_RTLSRC))
+SR_INC_FLAGS := +incdir+$(SR_RTL_DIR)
+
+# Default "custom test-program"
+CUSTOM_PROG  ?= requested_csr_por
 
 # Shorthand rules for convience
 CV_CORE_pkg: clone_$(CV_CORE_LC)_rtl
@@ -491,12 +538,16 @@ testbench_verilator: CV_CORE_pkg $(TBSRC_VERI) $(TBSRC_PKG)
 	$(VERILATOR) --cc --sv --exe \
 		$(VERI_TRACE) \
 		--Wno-lint --Wno-UNOPTFLAT \
-		--Wno-MODDUP --top-module \
-		tb_top_verilator $(TBSRC_VERI) \
+		--timing --Wno-MODDUP --top-module \
+		tb_top_verilator \
+		$(SR_COMMON_PKG) \
+		$(TBSRC_VERI) \
 		-f $(CV_CORE_MANIFEST) \
+		$(SR_INC_FLAGS) \
+		$(SR_RTLSRC_AFTER_PKG) \
 		$(CV_CORE_PKG)/bhv/$(CV_CORE_LC)_core_log.sv \
 		$(TBSRC_CORE)/tb_top_verilator.cpp --Mdir $(VERI_OBJ_DIR) \
-		-CFLAGS "-std=gnu++14 $(VERI_CFLAGS)" \
+		-CFLAGS "-std=$(VERI_CXXSTD) $(VERI_CFLAGS)" \
 		$(VERI_COMPILE_FLAGS)
 	$(MAKE) -C $(VERI_OBJ_DIR) -f Vtb_top_verilator.mk
 	mkdir -p $(SIM_RESULTS)

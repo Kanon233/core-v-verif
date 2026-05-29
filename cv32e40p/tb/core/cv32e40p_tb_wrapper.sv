@@ -15,6 +15,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-0.51
 
+import sr_common_pkg::*;
+
 module cv32e40p_tb_wrapper
     #(parameter // Parameters used by TB
                 INSTR_RDATA_WIDTH = 32,
@@ -56,6 +58,10 @@ module cv32e40p_tb_wrapper
 
     // signals to debug unit
     logic                         debug_req;
+    logic                         debug_havereset_o;
+    logic                         debug_running_o;
+    logic                         debug_halted_o;
+    logic                         core_sleep_o;
 
     // irq signals (not used)
     logic [0:31]                  irq;
@@ -63,6 +69,16 @@ module cv32e40p_tb_wrapper
     logic                         irq_ack;
     logic [0:4]                   irq_id_out;
     logic                         irq_sec;
+
+    logic [SR_ADDR_W-1:0]         sr_init_ddr_addr;
+    logic                         sr_init_ddr_wr_en;
+    logic [127:0]                 sr_init_ddr_data;
+    logic [15:0]                  sr_init_ddr_be;
+    logic [SR_ADDR_W-1:0]         sr_dbg_ddr_addr;
+    logic [127:0]                 sr_dbg_ddr_data;
+    logic                         sr_busy;
+    string                        sr_preload_path;
+    logic                         sr_preload_done = 1'b0;
 
 
     // interrupts (only timer for now)
@@ -86,11 +102,11 @@ module cv32e40p_tb_wrapper
 //      );
 
     // instantiate the core
-    cv32e40p_core #(
-                 .PULP_XPULP       (PULP_XPULP),
-                 .PULP_CLUSTER     (PULP_CLUSTER),
+    cv32e40p_top #(
+                 .COREV_PULP       (PULP_XPULP),
+                 .COREV_CLUSTER    (PULP_CLUSTER),
                  .FPU              (FPU),
-                 .PULP_ZFINX       (PULP_ZFINX),
+                 .ZFINX            (PULP_ZFINX),
                  .NUM_MHPMCOUNTERS (NUM_MHPMCOUNTERS)
                 )
     cv32e40p_core_i
@@ -102,8 +118,10 @@ module cv32e40p_tb_wrapper
          .scan_cg_en_i           ( '0                    ),
 
          .boot_addr_i            ( BOOT_ADDR             ),
+         .mtvec_addr_i           ( '0                    ),
          .dm_halt_addr_i         ( DM_HALTADDRESS        ),
          .hart_id_i              ( HART_ID               ),
+         .dm_exception_addr_i    ( DM_HALTADDRESS        ),
 
          .instr_req_o            ( instr_req             ),
          .instr_gnt_i            ( instr_gnt             ),
@@ -120,24 +138,25 @@ module cv32e40p_tb_wrapper
          .data_wdata_o           ( data_wdata            ),
          .data_rdata_i           ( data_rdata            ),
 
-         .apu_req_o              (                       ),
-         .apu_gnt_i              ( 1'b0                  ),
-         .apu_operands_o         (                       ),
-         .apu_op_o               (                       ),
-         .apu_flags_o            (                       ),
-         .apu_rvalid_i           ( 1'b0                  ),
-         .apu_result_i           ( {32{1'b0}}            ),
-         .apu_flags_i            ( {5{1'b0}}             ), // APU_NUSFLAGS_CPU
-
          // Interrupts verified in UVM environment
          .irq_i                  ( {32{1'b0}}            ),
          .irq_ack_o              ( irq_ack               ),
          .irq_id_o               ( irq_id_out            ),
 
          .debug_req_i            ( debug_req             ),
+         .debug_havereset_o      ( debug_havereset_o     ),
+         .debug_running_o        ( debug_running_o       ),
+         .debug_halted_o         ( debug_halted_o        ),
 
-         .fetch_enable_i         ( fetch_enable_i        ),
-         .core_sleep_o           ( core_sleep_o          )
+         .fetch_enable_i         ( fetch_enable_i && sr_preload_done ),
+         .core_sleep_o           ( core_sleep_o          ),
+         .sr_init_ddr_addr_i     ( sr_init_ddr_addr      ),
+         .sr_init_ddr_wr_en_i    ( sr_init_ddr_wr_en     ),
+         .sr_init_ddr_data_i     ( sr_init_ddr_data      ),
+         .sr_init_ddr_be_i       ( sr_init_ddr_be        ),
+         .sr_dbg_ddr_addr_i      ( sr_dbg_ddr_addr       ),
+         .sr_dbg_ddr_data_o      ( sr_dbg_ddr_data       ),
+         .sr_busy_o              ( sr_busy               )
        );
 
     // this handles read to RAM and memory mapped pseudo peripherals
@@ -172,11 +191,104 @@ module cv32e40p_tb_wrapper
 
          .debug_req_o    ( debug_req                                 ),
 
-         .pc_core_id_i   ( cv32e40p_core_i.pc_id                     ),
+         .pc_core_id_i   ( cv32e40p_core_i.core_i.pc_id              ),
 
          .tests_passed_o ( tests_passed_o                            ),
          .tests_failed_o ( tests_failed_o                            ),
          .exit_valid_o   ( exit_valid_o                              ),
          .exit_value_o   ( exit_value_o                              ));
+
+    task automatic sr_ddr_preload(input string hex_path);
+        integer fd;
+        integer code;
+        logic [SR_ADDR_W-1:0] word_addr;
+        logic [127:0] word_data;
+        begin
+            fd = $fopen(hex_path, "r");
+            if (fd == 0) begin
+                $fatal(1, "[SR] failed to open preload hex: %s", hex_path);
+            end
+
+            sr_init_ddr_wr_en = 1'b0;
+            sr_init_ddr_addr  = '0;
+            sr_init_ddr_data  = '0;
+            sr_init_ddr_be    = '0;
+            @(posedge clk_i);
+
+            while (!$feof(fd)) begin
+                code = $fscanf(fd, "%h %h\n", word_addr, word_data);
+                if (code == 2) begin
+                    sr_init_ddr_addr  = word_addr;
+                    sr_init_ddr_data  = word_data;
+                    sr_init_ddr_be    = 16'hffff;
+                    sr_init_ddr_wr_en = 1'b1;
+                    @(posedge clk_i);
+                    sr_init_ddr_wr_en = 1'b0;
+                    @(posedge clk_i);
+                end else if (code != -1) begin
+                    // skip rest of malformed line (Verilator does not accept %[..] format)
+                end
+            end
+            $fclose(fd);
+            sr_init_ddr_addr = '0;
+            sr_init_ddr_data = '0;
+            sr_init_ddr_be   = '0;
+        end
+    endtask
+
+    task automatic sr_ddr_dump(input logic [SR_ADDR_W-1:0] addr,
+                               output logic [127:0] data);
+        begin
+            sr_dbg_ddr_addr = addr;
+            @(posedge clk_i);
+            @(posedge clk_i);
+            data = sr_dbg_ddr_data;
+        end
+    endtask
+
+    initial begin : sr_tb_init
+        logic [SR_ADDR_W-1:0] dump_addr;
+        int dump_count;
+        logic [127:0] dump_data;
+        sr_init_ddr_addr  = '0;
+        sr_init_ddr_wr_en = 1'b0;
+        sr_init_ddr_data  = '0;
+        sr_init_ddr_be    = '0;
+        sr_dbg_ddr_addr   = '0;
+
+        wait(rst_ni == 1'b1);
+        repeat (2) @(posedge clk_i);
+
+        if ($value$plusargs("sr_preload=%s", sr_preload_path)) begin
+            $display("[SR] preload %s", sr_preload_path);
+            sr_ddr_preload(sr_preload_path);
+        end
+        sr_preload_done = 1'b1;
+        if (1'b0) begin
+        end
+
+        if ($value$plusargs("sr_dump_addr=%h", dump_addr)) begin
+            int dump_after_runs;
+            if (!$value$plusargs("sr_dump_count=%d", dump_count)) begin
+                dump_count = 1;
+            end
+            if (!$value$plusargs("sr_dump_after_runs=%d", dump_after_runs)) begin
+                dump_after_runs = 1;
+            end
+            // Wait for N rising edges of sr_stream_top.done_o (one per real
+            // backend completion). The frontend's run_done_seen_q has spurious
+            // rising edges due to the START race (Codex diagnosis: stale top_done
+            // gets re-latched on the first cycle after START), so it is unsafe
+            // to count. done_o tracks done_q which is cleared on start_i and set
+            // on actual completion -> exactly N rising edges per N STARTs.
+            repeat (dump_after_runs) @(posedge cv32e40p_core_i.u_sr_coprocessor.u_rv_ctrl_frontend.u_sr_stream_top.done_o);
+            // Allow DDR write pipeline to drain after final real completion.
+            repeat (500) @(posedge clk_i);
+            for (int i = 0; i < dump_count; i++) begin
+                sr_ddr_dump(dump_addr + SR_ADDR_W'(i), dump_data);
+                $display("[SR] ddr[%0h] = %032h", dump_addr + i, dump_data);
+            end
+        end
+    end
 
 endmodule // cv32e40p_tb_wrapper

@@ -1,0 +1,4 @@
+name: lenet
+uvm_test: uvmt_$(CV_CORE_LC)_firmware_test_c
+description: >
+    LeNet custom instruction test derived from QmppmQ/riscv lenet.c
