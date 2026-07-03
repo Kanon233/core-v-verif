@@ -17,6 +17,12 @@
 
 import sr_common_pkg::*;
 
+import "DPI-C" function void sr_emit_ddr_word(input int unsigned addr,
+                                              input bit [127:0] data);
+import "DPI-C" function int sr_preload_open_from_plusargs();
+import "DPI-C" function int sr_preload_next(output int unsigned addr,
+                                            output bit [127:0] data);
+
 module cv32e40p_tb_wrapper
     #(parameter // Parameters used by TB
                 INSTR_RDATA_WIDTH = 32,
@@ -199,14 +205,13 @@ module cv32e40p_tb_wrapper
          .exit_value_o   ( exit_value_o                              ));
 
     task automatic sr_ddr_preload(input string hex_path);
-        integer fd;
-        integer code;
+        int unsigned word_addr_u;
         logic [SR_ADDR_W-1:0] word_addr;
+        bit [127:0] word_data_b;
         logic [127:0] word_data;
         begin
-            fd = $fopen(hex_path, "r");
-            if (fd == 0) begin
-                $fatal(1, "[SR] failed to open preload hex: %s", hex_path);
+            if (sr_preload_open_from_plusargs() == 0) begin
+                $fatal(1, "[SR] failed to open preload hex");
             end
 
             sr_init_ddr_wr_en = 1'b0;
@@ -215,21 +220,17 @@ module cv32e40p_tb_wrapper
             sr_init_ddr_be    = '0;
             @(posedge clk_i);
 
-            while (!$feof(fd)) begin
-                code = $fscanf(fd, "%h %h\n", word_addr, word_data);
-                if (code == 2) begin
-                    sr_init_ddr_addr  = word_addr;
-                    sr_init_ddr_data  = word_data;
-                    sr_init_ddr_be    = 16'hffff;
-                    sr_init_ddr_wr_en = 1'b1;
-                    @(posedge clk_i);
-                    sr_init_ddr_wr_en = 1'b0;
-                    @(posedge clk_i);
-                end else if (code != -1) begin
-                    // skip rest of malformed line (Verilator does not accept %[..] format)
-                end
+            while (sr_preload_next(word_addr_u, word_data_b) != 0) begin
+                word_addr = SR_ADDR_W'(word_addr_u);
+                word_data = word_data_b;
+                sr_init_ddr_addr  = word_addr;
+                sr_init_ddr_data  = word_data;
+                sr_init_ddr_be    = 16'hffff;
+                sr_init_ddr_wr_en = 1'b1;
+                @(posedge clk_i);
+                sr_init_ddr_wr_en = 1'b0;
+                @(posedge clk_i);
             end
-            $fclose(fd);
             sr_init_ddr_addr = '0;
             sr_init_ddr_data = '0;
             sr_init_ddr_be   = '0;
@@ -287,6 +288,7 @@ module cv32e40p_tb_wrapper
             for (int i = 0; i < dump_count; i++) begin
                 sr_ddr_dump(dump_addr + SR_ADDR_W'(i), dump_data);
                 $display("[SR] ddr[%0h] = %032h", dump_addr + i, dump_data);
+                sr_emit_ddr_word(dump_addr + i, dump_data);
             end
         end
     end

@@ -1,0 +1,4 @@
+name: fsrcnn_butterfly_25
+uvm_test: uvmt_$(CV_CORE_LC)_firmware_test_c
+description: >
+    FSRCNN 25-tile butterfly run through CV32E40P and SR coprocessor.

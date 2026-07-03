@@ -155,12 +155,12 @@ XRUN_DIR          = xcelium.d
 # verilator configuration
 VERILATOR           = verilator
 VERI_FLAGS         +=
-override VERI_COMPILE_FLAGS += -Wno-BLKANDNBLK -Wno-MULTIDRIVEN -Wno-COMBDLY -Wno-LATCH -DSR_OPERATOR_CHAIN_BACKEND $(SV_CMP_FLAGS) # hope this doesn't hurt us in the long run
+override VERI_COMPILE_FLAGS += -Wno-BLKANDNBLK -Wno-MULTIDRIVEN -Wno-COMBDLY -Wno-LATCH -DSR_OPERATOR_CHAIN_BACKEND -DSR_BUILD_SIM -DSR_USE_SIM_DDR $(SV_CMP_FLAGS) # hope this doesn't hurt us in the long run
 VERI_TRACE         ?=
 VERI_OBJ_DIR       ?= cobj_dir
 #VERI_LOG_DIR       ?= cobj_dir/logs
 VERI_LOG_DIR       ?= $(SIM_TEST_PROGRAM_RESULTS)
-VERI_CFLAGS        += -O2
+VERI_CFLAGS        += -O2 -DDPI_DLLISPEC=
 VERI_CXXSTD        ?= gnu++14
 
 #riviera configuration
@@ -242,6 +242,10 @@ SR_RTLSRC := \
 	$(SR_RTL_DIR)/sr_sra_mapper.sv \
 	$(SR_RTL_DIR)/sr_sra_addrgen.sv \
 	$(SR_RTL_DIR)/sr_sra_pixelshuffle.sv \
+	$(SR_RTL_DIR)/sr_stage_addrgen.sv \
+	$(SR_RTL_DIR)/sr_sapa_writeback_router.sv \
+	$(SR_RTL_DIR)/sr_stage_buffer.sv \
+	$(SR_RTL_DIR)/sr_backend_metrics.sv \
 	$(SR_RTL_DIR)/sr_operator_chain_backend.sv \
 	$(SR_RTL_DIR)/window_compute_array.sv \
 	$(SR_RTL_DIR)/sra_channel_interleave.sv \
@@ -255,16 +259,16 @@ SR_RTLSRC := \
 	$(SR_RTL_DIR)/lifecycle_monitor.sv \
 	$(SR_RTL_DIR)/sr_window_engine.sv \
 	$(SR_RTL_DIR)/sim_ddr.sv \
-	$(SR_RTL_DIR)/../sim/reference/sr_legacy_reference_backend.sv \
+	$(SR_ROOT)/vivado_rtl/sim/reference/sr_legacy_reference_backend.sv \
 	$(SR_RTL_DIR)/sr_generic_backend.sv \
 	$(SR_RTL_DIR)/sr_program_engine.sv \
 	$(SR_RTL_DIR)/perf_counters.sv \
 	$(SR_RTL_DIR)/sr_stream_top.sv \
-	$(SR_RTL_DIR)/../sim/assertions/perf_counters_sva.sv \
+	$(SR_ROOT)/vivado_rtl/sim/assertions/perf_counters_sva.sv \
 	$(SR_RISCV_RTL_DIR)/rv_ctrl_frontend.sv \
 	$(SR_RISCV_RTL_DIR)/riscv_sr_coprocessor.sv
 SR_RTLSRC_AFTER_PKG := $(filter-out $(SR_COMMON_PKG),$(SR_RTLSRC))
-SR_INC_FLAGS := +incdir+$(SR_RTL_DIR)
+SR_INC_FLAGS := +incdir+$(SR_RTL_DIR) +incdir+$(SR_ROOT)/vivado_rtl/sim -I$(SR_RTL_DIR) -I$(SR_ROOT)/vivado_rtl/sim
 
 # Default "custom test-program"
 CUSTOM_PROG  ?= requested_csr_por
@@ -718,7 +722,11 @@ clone_$(CV_CORE_LC)_rtl:
 	@echo "$(BANNER)"
 	@echo "* Cloning CV32E40P RTL model"
 	@echo "$(BANNER)"
-	$(CLONE_CV_CORE_CMD)
+	@if [ -f "$(CV_CORE_MANIFEST)" ]; then \
+		echo "CV32E40P RTL already present at $(CV_CORE_PKG)"; \
+	else \
+		$(CLONE_CV_CORE_CMD); \
+	fi
 
 
 

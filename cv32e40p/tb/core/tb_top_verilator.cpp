@@ -11,15 +11,26 @@
 #include <cstdio>
 #include <cstdint>
 #include <cerrno>
+#include <cstring>
+#include <string>
 
 void dump_memory();
 double sc_time_stamp();
 
+extern "C" void sr_emit_ddr_word(unsigned int addr, const svBitVecVal* data);
+extern "C" int sr_preload_open_from_plusargs();
+extern "C" int sr_preload_next(unsigned int* addr, svBitVecVal* data);
+
 static vluint64_t t = 0;
 Vtb_top_verilator *top;
+static int g_argc = 0;
+static char **g_argv = nullptr;
+static std::ifstream g_sr_preload_file;
 
 int main(int argc, char **argv, char **env)
 {
+    g_argc = argc;
+    g_argv = argv;
 
 #ifdef MCY
     int mutidx = 0;
@@ -108,4 +119,68 @@ void dump_memory()
     } catch (std::ofstream::failure e) {
         std::cerr << "[tb_top_verilator] exception opening/reading/closing file memory_dump.bin\n";
     }
+}
+
+extern "C" void sr_emit_ddr_word(unsigned int addr, const svBitVecVal* data)
+{
+    std::cout << "[SR_DDR] addr=" << std::setfill('0') << std::setw(8)
+              << std::hex << addr << " data=";
+    for (int word = 3; word >= 0; --word) {
+        std::cout << std::setfill('0') << std::setw(8) << std::hex
+                  << static_cast<uint32_t>(data[word]);
+    }
+    std::cout << std::dec << std::endl;
+}
+
+extern "C" int sr_preload_open_from_plusargs()
+{
+    const char* prefix = "+sr_preload=";
+    const size_t prefix_len = std::strlen(prefix);
+    for (int i = 1; i < g_argc; ++i) {
+        if (std::strncmp(g_argv[i], prefix, prefix_len) == 0) {
+            const std::string path(g_argv[i] + prefix_len);
+            if (g_sr_preload_file.is_open()) {
+                g_sr_preload_file.close();
+            }
+            g_sr_preload_file.clear();
+            g_sr_preload_file.open(path);
+            if (!g_sr_preload_file) {
+                std::cerr << "[SR_PRELOAD] failed_open path=" << path << std::endl;
+                return 0;
+            }
+            std::cout << "[SR_PRELOAD] open path=" << path << std::endl;
+            return 1;
+        }
+    }
+    std::cerr << "[SR_PRELOAD] missing +sr_preload=<path>" << std::endl;
+    return 0;
+}
+
+extern "C" int sr_preload_next(unsigned int* addr, svBitVecVal* data)
+{
+    if (!g_sr_preload_file.is_open()) {
+        return 0;
+    }
+
+    std::string addr_hex;
+    std::string data_hex;
+    if (!(g_sr_preload_file >> addr_hex >> data_hex)) {
+        g_sr_preload_file.close();
+        return 0;
+    }
+
+    *addr = static_cast<unsigned int>(std::stoul(addr_hex, nullptr, 16));
+    if (data_hex.size() < 32) {
+        data_hex.insert(0, 32 - data_hex.size(), '0');
+    }
+    if (data_hex.size() > 32) {
+        data_hex = data_hex.substr(data_hex.size() - 32);
+    }
+
+    for (int word = 0; word < 4; ++word) {
+        const size_t start = 32 - static_cast<size_t>((word + 1) * 8);
+        data[word] = static_cast<svBitVecVal>(
+            std::stoul(data_hex.substr(start, 8), nullptr, 16));
+    }
+    return 1;
 }
