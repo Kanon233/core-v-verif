@@ -243,7 +243,9 @@ SR_RTLSRC := \
 	$(SR_RTL_DIR)/sr_sra_addrgen.sv \
 	$(SR_RTL_DIR)/sr_sra_pixelshuffle.sv \
 	$(SR_RTL_DIR)/sr_stage_addrgen.sv \
+	$(SR_RTL_DIR)/stage_bank_buffer.sv \
 	$(SR_RTL_DIR)/sr_sapa_writeback_router.sv \
+	$(SR_RTL_DIR)/sr_sapa_writeback_packet4.sv \
 	$(SR_RTL_DIR)/sr_stage_buffer.sv \
 	$(SR_RTL_DIR)/sr_backend_metrics.sv \
 	$(SR_RTL_DIR)/sr_operator_chain_backend.sv \
